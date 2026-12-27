@@ -42,6 +42,10 @@ jobs:
             <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
             <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
             <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
+            <queries>
+              <intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>
+              <intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent>
+            </queries>
             <application android:label="UzCreator AI" android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
               <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTask"
                   android:configChanges="orientation|screenSize|keyboardHidden" android:windowSoftInputMode="adjustResize">
@@ -64,7 +68,7 @@ jobs:
 
           public class MainActivity extends Activity {
             static final String HOST = "turaboyevfoziljon2-crypto.github.io";
-            WebView web; ValueCallback<Uri[]> files; boolean wake, loaded;
+            WebView web; ValueCallback<Uri[]> files; boolean wake, loaded, ttsReady; android.speech.tts.TextToSpeech tts;
 
             @Override protected void onCreate(Bundle b) {
               super.onCreate(b);
@@ -94,6 +98,36 @@ jobs:
                   return true;
                 }
               });
+              tts = new android.speech.tts.TextToSpeech(this, st -> {
+                if (st != android.speech.tts.TextToSpeech.SUCCESS) return;
+                for (String l : new String[]{"uz", "tr", "ru"})
+                  if (tts.setLanguage(new java.util.Locale(l)) >= android.speech.tts.TextToSpeech.LANG_AVAILABLE) break;
+                ttsReady = true;
+              });
+              web.addJavascriptInterface(new Object() {
+                @JavascriptInterface public boolean speak(String t) {
+                  return ttsReady && tts.speak(t, android.speech.tts.TextToSpeech.QUEUE_FLUSH, null, "uzc") == android.speech.tts.TextToSpeech.SUCCESS;
+                }
+                @JavascriptInterface public void stop() { if (ttsReady) tts.stop(); }
+                @JavascriptInterface public boolean isSpeaking() { return ttsReady && tts.isSpeaking(); }
+              }, "AndroidTTS");
+              web.addJavascriptInterface(new Object() {
+                @JavascriptInterface public boolean open(String name) {
+                  String want = name.toLowerCase().replaceAll("[^\\p{L}\\p{N}]", "");
+                  if (want.length() < 3) return false;
+                  PackageManager pm = getPackageManager();
+                  String found = null;
+                  for (android.content.pm.ResolveInfo r : pm.queryIntentActivities(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)) {
+                    String label = r.loadLabel(pm).toString().toLowerCase().replaceAll("[^\\p{L}\\p{N}]", "");
+                    if (label.equals(want)) { found = r.activityInfo.packageName; break; }
+                    if (found == null && label.startsWith(want)) found = r.activityInfo.packageName;
+                  }
+                  Intent i = found == null ? null : pm.getLaunchIntentForPackage(found);
+                  if (i == null) return false;
+                  startActivity(i);
+                  return true;
+                }
+              }, "AndroidApps");
               setContentView(web);
               web.loadUrl("https://" + HOST + "/uzcreator-ai/");
               wake = getIntent().getBooleanExtra("wake", false);
@@ -135,6 +169,7 @@ jobs:
               }
               files.onReceiveValue(out); files = null;
             }
+            @Override protected void onDestroy() { if (tts != null) tts.shutdown(); super.onDestroy(); }
             @Override public void onBackPressed() { moveTaskToBack(true); }
           }
           EOF
