@@ -1,0 +1,214 @@
+name: UzCreator APK
+on:
+  workflow_dispatch:
+  push:
+    paths: [".github/workflows/apk.yml"]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "17" }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: "8.9" }
+      - name: Loyihani yaratish
+        run: |
+          P=app/src/main; J=$P/java/com/uzcreator/app
+          mkdir -p $J $P/assets
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.7.3' }
+          android {
+            namespace 'com.uzcreator.app'
+            compileSdk 34
+            defaultConfig { applicationId 'com.uzcreator.app'; minSdk 26; targetSdk 34; versionCode 1; versionName '1.0'
+              ndk { abiFilters 'arm64-v8a', 'armeabi-v7a' } }
+          }
+          dependencies {
+            implementation 'net.java.dev.jna:jna:5.13.0@aar'
+            implementation 'com.alphacephei:vosk-android:0.3.47@aar'
+          }
+          EOF
+          cat > $P/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.INTERNET"/>
+            <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+            <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
+            <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+            <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
+            <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+            <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
+            <application android:label="UzCreator AI" android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+              <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTask"
+                  android:configChanges="orientation|screenSize|keyboardHidden" android:windowSoftInputMode="adjustResize">
+                <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+              </activity>
+              <service android:name=".WakeService" android:exported="false" android:foregroundServiceType="microphone"/>
+            </application>
+          </manifest>
+          EOF
+          cat > $J/MainActivity.java <<'EOF'
+          package com.uzcreator.app;
+          import android.Manifest;
+          import android.app.*;
+          import android.content.*;
+          import android.content.pm.PackageManager;
+          import android.net.Uri;
+          import android.os.*;
+          import android.provider.Settings;
+          import android.webkit.*;
+
+          public class MainActivity extends Activity {
+            static final String HOST = "turaboyevfoziljon2-crypto.github.io";
+            WebView web; ValueCallback<Uri[]> files; boolean wake, loaded;
+
+            @Override protected void onCreate(Bundle b) {
+              super.onCreate(b);
+              web = new WebView(this);
+              web.getSettings().setJavaScriptEnabled(true);
+              web.getSettings().setDomStorageEnabled(true);
+              web.getSettings().setMediaPlaybackRequiresUserGesture(false);
+              web.setWebViewClient(new WebViewClient() {
+                @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
+                  Uri u = r.getUrl();
+                  if ("https".equals(u.getScheme()) && HOST.equals(u.getHost())) return false;
+                  try { startActivity(new Intent(Intent.ACTION_VIEW, u)); } catch (ActivityNotFoundException ignored) {}
+                  return true;
+                }
+                @Override public void onPageFinished(WebView v, String url) { loaded = true; runWake(); }
+              });
+              web.setWebChromeClient(new WebChromeClient() {
+                @Override public void onPermissionRequest(PermissionRequest r) {
+                  if (HOST.equals(r.getOrigin().getHost())) r.grant(new String[]{PermissionRequest.RESOURCE_AUDIO_CAPTURE});
+                  else r.deny();
+                }
+                @Override public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> cb, FileChooserParams p) {
+                  if (files != null) files.onReceiveValue(null);
+                  files = cb;
+                  Intent i = p.createIntent(); i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                  startActivityForResult(i, 2);
+                  return true;
+                }
+              });
+              setContentView(web);
+              web.loadUrl("https://" + HOST + "/uzcreator-ai/");
+              wake = getIntent().getBooleanExtra("wake", false);
+              if (Build.VERSION.SDK_INT >= 33) requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS}, 1);
+              else requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 1);
+            }
+            void askOverlay() {
+              SharedPreferences p = getPreferences(0);
+              if (Settings.canDrawOverlays(this) || p.getBoolean("asked", false)) return;
+              p.edit().putBoolean("asked", true).apply();
+              new AlertDialog.Builder(this).setMessage("\"Hey AI\" deganingizda ilova o‘zi ochilishi uchun \"Boshqa ilovalar ustida ko‘rsatish\" ruxsatini yoqing.")
+                .setPositiveButton("Sozlamalar", (d, w) -> startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName()))))
+                .setNegativeButton("Keyin", null).show();
+            }
+            void service(String action) {
+              if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return;
+              Intent i = new Intent(this, WakeService.class).setAction(action);
+              if ("resume".equals(action)) startService(i); else startForegroundService(i);
+            }
+            void runWake() {
+              if (!wake || !loaded) return;
+              wake = false;
+              web.postDelayed(() -> web.evaluateJavascript("(()=>{const b=document.getElementById('liveBtn');if(b&&!b.classList.contains('active'))b.click()})()", null), 1200);
+            }
+            @Override public void onRequestPermissionsResult(int c, String[] p, int[] r) { service("pause"); askOverlay(); }
+            @Override protected void onNewIntent(Intent i) { super.onNewIntent(i); if (i.getBooleanExtra("wake", false)) { wake = true; runWake(); } }
+            @Override protected void onResume() { super.onResume(); web.onResume(); service("pause"); }
+            @Override protected void onStop() {
+              super.onStop();
+              web.evaluateJavascript("if(document.getElementById('liveBtn')?.classList.contains('active'))document.getElementById('liveEnd').click()", null);
+              web.onPause(); service("resume");
+            }
+            @Override protected void onActivityResult(int code, int result, Intent data) {
+              if (code != 2 || files == null) return;
+              Uri[] out = WebChromeClient.FileChooserParams.parseResult(result, data);
+              if (result == RESULT_OK && data != null && data.getClipData() != null) {
+                out = new Uri[data.getClipData().getItemCount()];
+                for (int i = 0; i < out.length; i++) out[i] = data.getClipData().getItemAt(i).getUri();
+              }
+              files.onReceiveValue(out); files = null;
+            }
+            @Override public void onBackPressed() { moveTaskToBack(true); }
+          }
+          EOF
+          cat > $J/WakeService.java <<'EOF'
+          package com.uzcreator.app;
+          import android.app.*;
+          import android.content.*;
+          import android.content.pm.ServiceInfo;
+          import android.media.*;
+          import android.os.*;
+          import android.provider.Settings;
+          import org.vosk.*;
+          import org.vosk.android.*;
+
+          public class WakeService extends Service implements RecognitionListener {
+            Model model; SpeechService mic; boolean paused = true, foreground;
+
+            @Override public void onCreate() {
+              super.onCreate();
+              NotificationManager nm = getSystemService(NotificationManager.class);
+              nm.createNotificationChannel(new NotificationChannel("wake", "Hey AI", NotificationManager.IMPORTANCE_LOW));
+              nm.createNotificationChannel(new NotificationChannel("heard", "Hey AI eshitildi", NotificationManager.IMPORTANCE_HIGH));
+              StorageService.unpack(this, "model-en-us", "model", m -> { model = m; if (!paused) listen(); }, e -> stopSelf());
+            }
+            PendingIntent open() {
+              return PendingIntent.getActivity(this, 1, new Intent(this, MainActivity.class).putExtra("wake", true), PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+            }
+            @Override public int onStartCommand(Intent i, int flags, int id) {
+              String action = i == null ? "resume" : i.getAction();
+              if ("off".equals(action)) { stopSelf(); return START_NOT_STICKY; }
+              PendingIntent off = PendingIntent.getService(this, 2, new Intent(this, WakeService.class).setAction("off"), PendingIntent.FLAG_IMMUTABLE);
+              Notification n = new Notification.Builder(this, "wake").setContentTitle("UzCreator AI").setContentText("\"Hey AI\" kutilmoqda (mikrofon yoqiq)")
+                .setSmallIcon(android.R.drawable.ic_btn_speak_now).setContentIntent(open())
+                .addAction(new Notification.Action.Builder(null, "O‘chirish", off).build()).build();
+              if (!foreground) try {
+                if (Build.VERSION.SDK_INT >= 30) startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
+                else startForeground(1, n);
+                foreground = true;
+              } catch (Exception e) { stopSelf(); return START_NOT_STICKY; }
+              paused = "pause".equals(action);
+              if (paused) stopMic(); else listen();
+              return START_NOT_STICKY;
+            }
+            void listen() {
+              if (model == null || mic != null) return;
+              try {
+                mic = new SpeechService(new Recognizer(model, 16000f, "[\"hey a i\", \"[unk]\"]"), 16000f);
+                mic.startListening(this);
+              } catch (Exception e) { stopSelf(); }
+            }
+            void stopMic() { if (mic != null) { mic.stop(); mic.shutdown(); mic = null; } }
+            @Override public void onResult(String json) {
+              if (paused || !json.contains("hey a i")) return;
+              paused = true; stopMic();
+              new ToneGenerator(AudioManager.STREAM_MUSIC, 90).startTone(ToneGenerator.TONE_PROP_ACK, 300);
+              if (Settings.canDrawOverlays(this)) startActivity(new Intent(this, MainActivity.class).putExtra("wake", true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+              else getSystemService(NotificationManager.class).notify(2, new Notification.Builder(this, "heard").setContentTitle("Ha, eshitaman").setContentText("Ochish uchun bosing")
+                .setSmallIcon(android.R.drawable.ic_btn_speak_now).setContentIntent(open()).setAutoCancel(true).build());
+              new Handler(Looper.getMainLooper()).postDelayed(() -> { if (paused && !Settings.canDrawOverlays(this)) { paused = false; listen(); } }, 5000);
+            }
+            @Override public void onPartialResult(String s) {}
+            @Override public void onFinalResult(String s) {}
+            @Override public void onError(Exception e) { stopSelf(); }
+            @Override public void onTimeout() {}
+            @Override public void onDestroy() { stopMic(); super.onDestroy(); }
+            @Override public IBinder onBind(Intent i) { return null; }
+          }
+          EOF
+          curl -fsSL -o m.zip https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip
+          unzip -q m.zip && mv vosk-model-small-en-us-0.15 $P/assets/model-en-us
+          echo uzc-model-1 > $P/assets/model-en-us/uuid
+      - name: APK yig‘ish
+        run: gradle --no-daemon :app:assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: UzCreator-AI-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
